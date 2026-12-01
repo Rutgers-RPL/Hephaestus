@@ -1,0 +1,3 @@
+{
+	"stm32cube-ide-clangd.arguments": ["--compile-commands-dir=${workspaceFolder}/build/Debug"]
+}
