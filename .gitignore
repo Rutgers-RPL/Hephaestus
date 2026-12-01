@@ -6,4 +6,3 @@ build/
 .cproject
 .cache
 .vscode/*
-!.vscode/launch.json
