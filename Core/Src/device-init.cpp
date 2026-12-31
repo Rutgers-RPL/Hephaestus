@@ -5,10 +5,12 @@
 #include "sensor.h"
 #include "flash.h"
 #include "spi.h"
+#include "uart.h"
 
 #include "base_task.h"
 #include "flash_task.h"
 #include "sensor_task.h"
+#include "command_task.h"
 #include "bmi088.h"
 #include "bmp581.h"
 #include "gd5f1gq5xe.h"
@@ -16,12 +18,14 @@
 #include "log.h"
 
 #include <array>
+#include <atomic>
 #include <optional>
 
 extern CRC_HandleTypeDef hcrc;
 extern SPI_HandleTypeDef hspi1;
 extern SPI_HandleTypeDef hspi2;
 extern SPI_HandleTypeDef hspi3;
+extern UART_HandleTypeDef huart1;
 
 namespace {
   // Peripherals
@@ -29,6 +33,7 @@ namespace {
   Common::SPI gyro(&hspi1, IMU2_GYRO_CS_GPIO_Port, IMU2_GYRO_CS_Pin);
   Common::SPI bmp(&hspi2, BAR1_CS_GPIO_Port, BAR1_CS_Pin);
   Common::SPI flash(&hspi3, FLASH_CS_GPIO_Port, FLASH_CS_Pin);
+  Common::UART uart(&huart1);
 
   // Sensors and Flash
   enum Sensors { BMP581, BMI088, NUM_SENSORS };
@@ -43,10 +48,12 @@ namespace {
   uint32_t file_size = 0;
   lfs_file_t packet_file;
   Common::DoubleBuffer<Common::Packet> packet;
+  std::atomic<size_t> dma_idx{0};
 
   // Tasks
-  Common::FlashTask flash_task(flash_dev, packet_file, packet);
+  Common::FlashTask flash_task(flash_dev, packet_file, packet, uart);
   Common::SensorTask sensor_task(sensors, hcrc, packet);
+  Common::CommandTask command_task(uart, dma_idx);
 } // end namespace
 
 extern "C" {
@@ -80,9 +87,22 @@ extern "C" {
     if (fs_size >= 0) {
       flash_task.init("flash task", 512, 1);
     }
+
+    // We want commands to be handled before sensor updates, commands
+    // are only used when rocket is not launching so it is fine to
+    // have this pre-empt sensors and flash.
+    command_task.init("comand task", 512, 3);
+    Common::LOG("Hephaestus ready to fly!\r\n");
   }
 
   void device_disable_flash() {
     Common::Task::registry().publish_isr(Common::TaskEvent::FlashDisabled, pdFALSE);
+  }
+
+  void HAL_UARTEx_RxEventCallback(UART_HandleTypeDef *huart, uint16_t Size) {
+    // We only have a single uart so we don't have to check if huart is 1,
+    // normally you have to though!
+    dma_idx.store(__HAL_DMA_GET_COUNTER(huart1.hdmarx), std::memory_order_release);
+    Common::Task::registry().publish_isr(Common::TaskEvent::CommandReceived, pdFALSE);
   }
 }
